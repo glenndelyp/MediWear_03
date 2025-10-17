@@ -6,7 +6,6 @@ import {
   StyleSheet,
   ScrollView,
   SafeAreaView,
-  Image,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFocusEffect } from '@react-navigation/native';
@@ -30,9 +29,10 @@ export default function Stats  ({ route, navigation }) {
     taken: 0
   });
 
-  const DAILY_STATUS_KEY = 'daily_status_';
-  const WEEKLY_ARCHIVE_KEY = 'weekly_archive_';
-  const CURRENT_WEEK_KEY = 'current_week_number';
+  const getDailyStatusKey = (userId) => `daily_status_${userId}_`;
+  const getWeeklyArchiveKey = (userId) => `weekly_archive_${userId}_`;
+  const getCurrentWeekKey = (userId) => `current_week_number_${userId}`;
+  
   const auth = getAuth();
 
   // Get current date in YYYY-MM-DD format
@@ -52,9 +52,15 @@ export default function Stats  ({ route, navigation }) {
   };
 
   // Archive current week data before starting new week
-  const archiveWeekData = async () => {
+  const archiveWeekData = async (userId) => {
+    if (!userId) return;
+    
     try {
       const currentWeek = getWeekNumber(new Date());
+      const CURRENT_WEEK_KEY = getCurrentWeekKey(userId);
+      const DAILY_STATUS_KEY = getDailyStatusKey(userId);
+      const WEEKLY_ARCHIVE_KEY = getWeeklyArchiveKey(userId);
+      
       const storedWeek = await AsyncStorage.getItem(CURRENT_WEEK_KEY);
 
       // If it's a new week, archive the previous week's data
@@ -85,8 +91,7 @@ export default function Stats  ({ route, navigation }) {
           );
         }
 
-        // Clean up daily status for archived week (optional - keeps storage lean)
-        // Comment out these lines if you want to keep daily status indefinitely
+        // Clean up daily status for archived week
         for (const key of dailyKeys) {
           const dateStr = key.replace(DAILY_STATUS_KEY, '');
           const date = new Date(dateStr);
@@ -105,7 +110,7 @@ export default function Stats  ({ route, navigation }) {
     }
   };
 
-  // Load medicines from Firestore instead of AsyncStorage
+  // Load medicines from Firestore
   const loadMedicines = (userId) => {
     if (!userId) {
       setSelectedMedicines([]);
@@ -135,8 +140,8 @@ export default function Stats  ({ route, navigation }) {
         setSelectedMedicines(activeMedicines);
         
         // Check and archive if needed before calculating stats
-        await archiveWeekData();
-        await calculateRealStats(activeMedicines);
+        await archiveWeekData(userId);
+        await calculateRealStats(activeMedicines, userId);
       } catch (error) {
         console.error('Failed to load medicines from Firestore:', error);
         resetStats();
@@ -172,10 +177,9 @@ export default function Stats  ({ route, navigation }) {
   useFocusEffect(
     React.useCallback(() => {
       if (user && user.uid) {
-        // Check for week change and recalculate
-        archiveWeekData().then(() => {
+        archiveWeekData(user.uid).then(() => {
           if (selectedMedicines.length > 0) {
-            calculateRealStats(selectedMedicines);
+            calculateRealStats(selectedMedicines, user.uid);
           }
         });
       }
@@ -205,27 +209,29 @@ export default function Stats  ({ route, navigation }) {
     }));
   };
 
-  const calculateRealStats = async (medicineList) => {
+  const calculateRealStats = async (medicineList, userId) => {
+    if (!userId) return;
+    
     try {
       const totalMeds = medicineList.length;
 
       // Get today's stats
-      const todayStats = await getTodayStats(medicineList);
+      const todayStats = await getTodayStats(medicineList, userId);
       
       // Get weekly stats (current week only)
-      const weeklyStats = await getWeeklyStats(medicineList);
+      const weeklyStats = await getWeeklyStats(medicineList, userId);
       
       // Calculate overall adherence rate (all archived weeks + current week)
-      const adherenceRate = await calculateOverallAdherence();
+      const adherenceRate = await calculateOverallAdherence(userId);
       
       // Calculate streak
-      const streak = await calculateStreak();
+      const streak = await calculateStreak(userId);
       
       // Generate week adherence data (current week only)
-      const thisWeekAdherence = await generateRealWeekData(medicineList);
+      const thisWeekAdherence = await generateRealWeekData(medicineList, userId);
       
       // Top performing medications (current week)
-      const topPerforming = await getTopPerformingMeds(medicineList);
+      const topPerforming = await getTopPerformingMeds(medicineList, userId);
 
       setStats({
         totalMedicines: totalMeds,
@@ -243,12 +249,16 @@ export default function Stats  ({ route, navigation }) {
     }
   };
 
-  const calculateOverallAdherence = async () => {
+  const calculateOverallAdherence = async (userId) => {
+    if (!userId) return 0;
+    
     try {
       let totalExpected = 0;
       let totalTaken = 0;
 
-      // Get all archived weeks
+      const WEEKLY_ARCHIVE_KEY = getWeeklyArchiveKey(userId);
+      
+      // Get all archived weeks for this user
       const allKeys = await AsyncStorage.getAllKeys();
       const archiveKeys = allKeys.filter(key => key.startsWith(WEEKLY_ARCHIVE_KEY));
 
@@ -266,7 +276,7 @@ export default function Stats  ({ route, navigation }) {
       }
 
       // Add current week data
-      const currentWeekStats = await getWeeklyStats([]);
+      const currentWeekStats = await getWeeklyStats([], userId);
       totalExpected += currentWeekStats.totalExpected;
       totalTaken += currentWeekStats.totalTaken;
 
@@ -277,8 +287,11 @@ export default function Stats  ({ route, navigation }) {
     }
   };
 
-  const getTodayStats = async (medicineList) => {
+  const getTodayStats = async (medicineList, userId) => {
+    if (!userId) return { taken: 0, missed: 0, total: medicineList.length };
+    
     const dateKey = getCurrentDateKey();
+    const DAILY_STATUS_KEY = getDailyStatusKey(userId);
     const progressKey = `${DAILY_STATUS_KEY}${dateKey}`;
     
     try {
@@ -300,9 +313,12 @@ export default function Stats  ({ route, navigation }) {
     return { taken: 0, missed: 0, total: medicineList.length };
   };
 
-  const getWeeklyStats = async (medicineList) => {
+  const getWeeklyStats = async (medicineList, userId) => {
+    if (!userId) return { totalExpected: 0, totalTaken: 0, weeklyPercentage: 0 };
+    
     const today = new Date();
     const currentWeek = getWeekNumber(today);
+    const DAILY_STATUS_KEY = getDailyStatusKey(userId);
     let totalExpected = 0;
     let totalTaken = 0;
 
@@ -335,8 +351,11 @@ export default function Stats  ({ route, navigation }) {
     return { totalExpected, totalTaken, weeklyPercentage };
   };
 
-  const calculateStreak = async () => {
+  const calculateStreak = async (userId) => {
+    if (!userId) return 0;
+    
     try {
+      const DAILY_STATUS_KEY = getDailyStatusKey(userId);
       const allKeys = await AsyncStorage.getAllKeys();
       const dailyStatusKeys = allKeys.filter(key => key.startsWith(DAILY_STATUS_KEY));
       
@@ -380,10 +399,13 @@ export default function Stats  ({ route, navigation }) {
     }
   };
 
-  const generateRealWeekData = async (medicineList) => {
+  const generateRealWeekData = async (medicineList, userId) => {
+    if (!userId) return generateEmptyWeekData();
+    
     const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
     const today = new Date();
     const currentWeek = getWeekNumber(today);
+    const DAILY_STATUS_KEY = getDailyStatusKey(userId);
     const weekData = [];
 
     for (let i = 6; i >= 0; i--) {
@@ -439,10 +461,13 @@ export default function Stats  ({ route, navigation }) {
     return weekData;
   };
 
-  const getTopPerformingMeds = async (medicineList) => {
+  const getTopPerformingMeds = async (medicineList, userId) => {
+    if (!userId) return [];
+    
     const medPerformance = {};
     const today = new Date();
     const currentWeek = getWeekNumber(today);
+    const DAILY_STATUS_KEY = getDailyStatusKey(userId);
 
     for (let i = 0; i < 7; i++) {
       const checkDate = new Date(today.getTime() - i * 24 * 60 * 60 * 1000);
@@ -720,7 +745,6 @@ export default function Stats  ({ route, navigation }) {
   );
 };
 
-
 const styles = StyleSheet.create({
   container: {
     flex: 1,
@@ -730,7 +754,22 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingHorizontal: 16,
   },
-
+  emptyState: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingTop: 100,
+  },
+  emptyTitle: {
+    fontSize: 20,
+    fontWeight: 'bold',
+    color: '#333',
+    marginBottom: 8,
+  },
+  emptySubtitle: {
+    fontSize: 14,
+    color: '#666',
+  },
   header: {
     marginTop: 50,
     marginBottom: 20,
@@ -745,7 +784,6 @@ const styles = StyleSheet.create({
     fontSize: 16,
     color: '#666',
   },
-
   overviewSection: {
     marginBottom: 24,
   },
@@ -775,8 +813,6 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: '#333',
   },
-
-  // Tabs
   tabsContainer: {
     flexDirection: 'row',
     backgroundColor: '#fff',
@@ -803,8 +839,6 @@ const styles = StyleSheet.create({
     color: '#fff',
     fontWeight: '600',
   },
-
-  // Chart
   chartSection: {
     backgroundColor: '#fff',
     borderRadius: 16,
@@ -833,7 +867,6 @@ const styles = StyleSheet.create({
   chartColumn: {
     alignItems: 'center',
     flex: 1,
-    
   },
   barContainer: {
     height: 60,
@@ -875,8 +908,6 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: '#666',
   },
-
-  // Trends
   trendsSection: {
     marginBottom: 20,
   },
@@ -932,8 +963,6 @@ const styles = StyleSheet.create({
     fontWeight: 'bold',
     color: '#4CAF50',
   },
-
-  // Insights
   insightsSection: {
     marginBottom: 20,
   },
@@ -960,26 +989,4 @@ const styles = StyleSheet.create({
     color: '#666',
     lineHeight: 20,
   },
-
-  // Quick Actions
-  quickActions: {
-    marginBottom: 20,
-  },
-  actionButton: {
-    backgroundColor: '#fff',
-    borderRadius: 16,
-    padding: 20,
-    marginBottom: 8,
-    flexDirection: 'row',
-    alignItems: 'center',
-    elevation: 2,
-  },
-  actionButtonText: {
-    fontSize: 16,
-    color: '#333',
-    fontWeight: '500',
-    marginLeft: 12,
-    flex: 1,
-  },
 });
-
